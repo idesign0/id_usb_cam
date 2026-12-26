@@ -34,6 +34,28 @@ extern "C" {
 }
 
 #include <sys/ioctl.h>
+
+#ifdef __APPLE__
+// macOS has no V4L2. v4l2_compat supplies the UAPI subset this file uses -- its linux/videodev2.h is
+// what the include above resolves to -- and the v4l2c_* entry points below, which implement the
+// camera syscalls over libuvc. They are called explicitly at each device-I/O site rather than being
+// macro-substituted for open/close/ioctl/..., because such a macro also rewrites identifiers that
+// merely share the name: with <fstream> in scope it renames std::basic_filebuf::open and the link
+// fails. Each entry point passes anything that is not one of its own devices to the real syscall.
+#include <v4l2_compat/syscall_shim.h>
+#define USB_CAM_OPEN   v4l2c_open
+#define USB_CAM_CLOSE  v4l2c_close
+#define USB_CAM_IOCTL  v4l2c_ioctl
+#define USB_CAM_MMAP   v4l2c_mmap
+#define USB_CAM_SELECT v4l2c_select
+#else
+#define USB_CAM_OPEN   open
+#define USB_CAM_CLOSE  close
+#define USB_CAM_IOCTL  ioctl
+#define USB_CAM_MMAP   mmap
+#define USB_CAM_SELECT select
+#endif
+
 #include <sys/time.h>
 #include <unistd.h>  // for access
 
@@ -121,7 +143,7 @@ inline int xioctl(int fd, uint64_t request, void * arg)
   int r = 0;
 
   do {
-    r = ioctl(fd, request, arg);
+    r = USB_CAM_IOCTL(fd, request, arg);
     continue;
   } while (-1 == r && EINTR == errno);
 
@@ -174,7 +196,7 @@ inline std::map<std::string, v4l2_capability> available_devices()
 
       int fd;
       // Try and open device to test access
-      if ((fd = open(device_name.c_str(), O_RDONLY)) == -1) {
+      if ((fd = USB_CAM_OPEN(device_name.c_str(), O_RDONLY)) == -1) {
         std::cerr << "Cannot open device: `" << device_name << "`, ";
         std::cerr << "double-check read / write permissions for device" << std::endl;
       } else {

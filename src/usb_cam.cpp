@@ -30,11 +30,47 @@
 
 extern "C" {
 #include <linux/videodev2.h>  // Defines V4L2 format constants
+#ifdef __APPLE__
+// <malloc.h> is a glibc header; on macOS the allocator declarations live in <stdlib.h>, and
+// memalign() does not exist at all. posix_memalign() is the POSIX spelling and is available on both,
+// so the one call site below uses it through this wrapper. Note the argument order differs: the
+// boundary comes second in posix_memalign, and it returns an errno rather than a pointer.
+#include <stdlib.h>
+static inline void *memalign(size_t boundary, size_t size)
+{
+  void *p = nullptr;
+  if (posix_memalign(&p, boundary, size) != 0) return nullptr;
+  return p;
+}
+#else
 #include <malloc.h>  // for memalign
+#endif
 #include <sys/mman.h>  // for mmap
 #include <sys/stat.h>  // for stat
 #include <unistd.h>  // for getpagesize()
 #include <fcntl.h>  // for O_* constants and open()
+
+#ifdef __APPLE__
+// macOS has no V4L2. v4l2_compat supplies the UAPI subset this file uses -- its linux/videodev2.h is
+// what the include above resolves to -- and the v4l2c_* entry points below, which implement the
+// camera syscalls over libuvc. They are called explicitly at each device-I/O site rather than being
+// macro-substituted for open/close/ioctl/..., because such a macro also rewrites identifiers that
+// merely share the name: with <fstream> in scope it renames std::basic_filebuf::open and the link
+// fails. Each entry point passes anything that is not one of its own devices to the real syscall.
+#include <v4l2_compat/syscall_shim.h>
+#define USB_CAM_OPEN   v4l2c_open
+#define USB_CAM_CLOSE  v4l2c_close
+#define USB_CAM_IOCTL  v4l2c_ioctl
+#define USB_CAM_MMAP   v4l2c_mmap
+#define USB_CAM_SELECT v4l2c_select
+#else
+#define USB_CAM_OPEN   open
+#define USB_CAM_CLOSE  close
+#define USB_CAM_IOCTL  ioctl
+#define USB_CAM_MMAP   mmap
+#define USB_CAM_SELECT select
+#endif
+
 }
 
 #include <chrono>
@@ -323,7 +359,7 @@ void UsbCam::init_mmap()
 
     m_buffers[current_buffer].length = buf.length;
     m_buffers[current_buffer].start =
-      reinterpret_cast<char *>(mmap(
+      reinterpret_cast<char *>(USB_CAM_MMAP(
         NULL /* start anywhere */, buf.length, PROT_READ | PROT_WRITE /* required */,
         MAP_SHARED /* recommended */, m_fd, buf.m.offset));
 
@@ -480,7 +516,7 @@ void UsbCam::close_device()
   // Device is already closed
   if (m_fd == -1) {return;}
 
-  if (-1 == close(m_fd)) {
+  if (-1 == USB_CAM_CLOSE(m_fd)) {
     throw strerror(errno);
   }
 
@@ -499,7 +535,7 @@ void UsbCam::open_device()
     throw strerror(errno);
   }
 
-  m_fd = open(m_device_name.c_str(), O_RDWR /* required */ | O_NONBLOCK, 0);
+  m_fd = USB_CAM_OPEN(m_device_name.c_str(), O_RDWR /* required */ | O_NONBLOCK, 0);
 
   if (-1 == m_fd) {
     throw strerror(errno);
@@ -626,7 +662,7 @@ void UsbCam::grab_image()
   tv.tv_sec = 5;
   tv.tv_usec = 0;
 
-  r = select(m_fd + 1, &fds, NULL, NULL, &tv);
+  r = USB_CAM_SELECT(m_fd + 1, &fds, NULL, NULL, &tv);
 
   if (-1 == r) {
     if (EINTR == errno) {

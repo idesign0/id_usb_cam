@@ -16,6 +16,14 @@ ament_auto_find_build_dependencies()
 find_package(OpenCV REQUIRED)
 
 find_package(PkgConfig REQUIRED)
+
+# On macOS there is no V4L2 at all -- no linux/videodev2.h, no /dev/video*, no VIDIOC ioctls -- so
+# the UAPI subset this package uses and the syscalls it makes against it come from v4l2_compat,
+# which implements them over libuvc. USB Video Class is the protocol Linux's own uvcvideo driver
+# speaks to these cameras, so the mapping is direct rather than emulated at a higher level.
+if(APPLE)
+  find_package(v4l2_compat REQUIRED)
+endif()
 pkg_check_modules(avcodec REQUIRED libavcodec)
 pkg_check_modules(avutil REQUIRED libavutil)
 pkg_check_modules(swscale REQUIRED libswscale)
@@ -43,11 +51,36 @@ target_include_directories(${PROJECT_NAME} PUBLIC
   ${OpenCV_INCLUDE_DIRS}
 )
 
+# The ffmpeg include and library directories from pkg_check_modules above. On Linux these resolve to
+# /usr/include and /usr/lib, which the compiler searches anyway, so leaving them out is invisible
+# there; on macOS ffmpeg sits in a package-manager prefix and the build stops at
+# "'libavutil/pixfmt.h' file not found". <PREFIX>_LIBRARIES is also a list of bare names, so the
+# directories are needed for the link as well as the compile.
+target_include_directories(${PROJECT_NAME} PUBLIC
+  ${avcodec_INCLUDE_DIRS}
+  ${avutil_INCLUDE_DIRS}
+  ${swscale_INCLUDE_DIRS}
+)
+target_link_directories(${PROJECT_NAME} PUBLIC
+  ${avcodec_LIBRARY_DIRS}
+  ${avutil_LIBRARY_DIRS}
+  ${swscale_LIBRARY_DIRS}
+)
+
 target_link_libraries(${PROJECT_NAME}
   ${avcodec_LIBRARIES}
   ${avutil_LIBRARIES}
   ${swscale_LIBRARIES}
   ${OpenCV_LIBRARIES})
+
+# v4l2_compat is linked onto the target directly rather than being declared in package.xml, because
+# a package.xml dependency is unconditional and this one exists only on platforms without V4L2 --
+# naming it there would break the Linux build, where the real uvcvideo driver and the kernel's own
+# linux/videodev2.h are what this package should use. PUBLIC because include/usb_cam/utils.hpp pulls
+# the shim header in, so anything compiling against this library needs the include path too.
+if(APPLE)
+  target_link_libraries(${PROJECT_NAME} v4l2_compat::v4l2_compat)
+endif()
 
 ament_export_libraries(${PROJECT_NAME})
 
